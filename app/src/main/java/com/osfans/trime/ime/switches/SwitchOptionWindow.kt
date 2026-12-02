@@ -15,8 +15,9 @@ import com.osfans.trime.core.RimeApi
 import com.osfans.trime.core.RimeConfig
 import com.osfans.trime.core.RimeMessage
 import com.osfans.trime.core.SchemaItem
-import com.osfans.trime.daemon.RimeSession
+import com.osfans.trime.daemon.RimeConnection
 import com.osfans.trime.daemon.launchOnReady
+import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.data.theme.ThemeScope
 import com.osfans.trime.ime.bar.ui.ToolButton
@@ -41,7 +42,7 @@ class SwitchOptionWindow(di: DI) :
     BoardWindow.BarBoardWindow(di),
     InputBroadcastReceiver {
     private val service: TrimeInputMethodService by instance()
-    private val rime: RimeSession by instance()
+    private val rime: RimeConnection by instance()
     private val scope: ThemeScope by instance()
     private val theme: Theme get() = scope.theme
 
@@ -78,9 +79,13 @@ class SwitchOptionWindow(di: DI) :
         }
     }
 
+    private val sharedInputState by AppPrefs.defaultInstance().general.sharedInputState
+
     private suspend fun RimeApi.applyOption(option: String, value: Boolean) {
         setRuntimeOption(option, value)
-        if (option in saveOptions) {
+        // librime restores `var/option/*` into every new session, so writing it
+        // would hand this app's choice to every other app.
+        if (!sharedInputState.isPerApp() && option in saveOptions) {
             RimeConfig.openUserConfig("user").use {
                 it.setBool("var/option/$option", value)
             }

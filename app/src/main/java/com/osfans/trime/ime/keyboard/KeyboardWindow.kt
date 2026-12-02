@@ -15,7 +15,7 @@ import androidx.core.content.ContextCompat
 import com.osfans.trime.R
 import com.osfans.trime.core.RimeMessage
 import com.osfans.trime.core.SchemaItem
-import com.osfans.trime.daemon.RimeSession
+import com.osfans.trime.daemon.RimeConnection
 import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.data.theme.model.TextKeyboard
 import com.osfans.trime.ime.broadcast.EnterKeyDisplayDelegate
@@ -46,7 +46,7 @@ class KeyboardWindow(di: DI) :
     InputBroadcastReceiver {
     private val service: TrimeInputMethodService by instance()
     private val theme: Theme by instance()
-    private val rime: RimeSession by instance()
+    private val rime: RimeConnection by instance()
     private val commonKeyboardActionListener: CommonKeyboardActionListener by instance()
     private val popup: PopupDelegate by instance()
     private val enterKeyDisplay: EnterKeyDisplayDelegate by instance()
@@ -117,7 +117,6 @@ class KeyboardWindow(di: DI) :
     private var currentKeyboardBaseId = ""
     private var lastKeyboardId = ""
     private var lastLockKeyboardId = ""
-    private var tempAsciiMode: Boolean? = null
 
     /**
      * Built keyboards are expensive: one [Keyboard] with all its keys plus one [KeyboardView]
@@ -477,26 +476,18 @@ class KeyboardWindow(di: DI) :
                 }
             }
         switchKeyboard(targetKeyboard)
-        val isAsciiMode = rime.run { statusCached }.isAsciiMode
         if (targetKeyboard == ".ascii" || targetKeyboard == "number") {
-            if (tempAsciiMode == null) {
-                tempAsciiMode = isAsciiMode
-            }
-            if (!isAsciiMode) {
-                service.postRimeJob { setRuntimeOption("ascii_mode", true) }
-            }
+            service.postRimeJob { forceAsciiMode() }
         } else {
-            tempAsciiMode?.let { saved ->
-                if (isAsciiMode != saved) {
-                    service.postRimeJob { setRuntimeOption("ascii_mode", saved) }
-                }
-                tempAsciiMode = null
-            } ?: activeKeyboard?.let {
-                if (theme.style.resetAsciiModeOnFocusChange) {
-                    val targetMode = if (it.resetAsciiMode) it.asciiMode else it.lastAsciiMode
-                    if (isAsciiMode != targetMode) {
-                        service.postRimeJob { setRuntimeOption("ascii_mode", targetMode) }
-                    }
+            val resetMode =
+                activeKeyboard
+                    ?.takeIf { theme.style.resetAsciiModeOnFocusChange }
+                    ?.let { if (it.resetAsciiMode) it.asciiMode else it.lastAsciiMode }
+            service.postRimeJob {
+                // Leaving an editor that forced ASCII puts its saved mode back;
+                // otherwise the theme decides what this editor starts with.
+                if (!restoreAsciiMode() && resetMode != null && getRuntimeOption("ascii_mode") != resetMode) {
+                    setRuntimeOption("ascii_mode", resetMode)
                 }
             }
         }

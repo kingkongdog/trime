@@ -40,8 +40,8 @@ import com.osfans.trime.core.KeyValue
 import com.osfans.trime.core.RimeApi
 import com.osfans.trime.core.RimeKeyMapping
 import com.osfans.trime.core.RimeMessage
+import com.osfans.trime.daemon.RimeConnection
 import com.osfans.trime.daemon.RimeDaemon
-import com.osfans.trime.daemon.RimeSession
 import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.prefs.PreferenceDelegate
 import com.osfans.trime.data.prefs.PreferenceDelegateProvider
@@ -51,6 +51,7 @@ import com.osfans.trime.data.theme.ThemeScope
 import com.osfans.trime.ime.composition.CandidatesView
 import com.osfans.trime.ime.keyboard.InputFeedbackManager
 import com.osfans.trime.receiver.RimeIntentReceiver
+import com.osfans.trime.util.PackageNameCache
 import com.osfans.trime.util.any
 import com.osfans.trime.util.findSectionFrom
 import com.osfans.trime.util.forceShowSelf
@@ -71,7 +72,7 @@ import timber.log.Timber
 /** [輸入法][InputMethodService]主程序  */
 
 open class TrimeInputMethodService : LifecycleInputMethodService() {
-    private lateinit var rime: RimeSession
+    private lateinit var rime: RimeConnection
     private val jobs = Channel<Job>(capacity = Channel.UNLIMITED)
 
     private val prefs = AppPrefs.defaultInstance()
@@ -87,6 +88,9 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
      * session without asking again, which is exactly how the IME comes up after a reboot.
      */
     private var inputViewDeferred = false
+
+    /** Bumped per editor; a view start queued for an older editor is dropped. */
+    private var editorGeneration = 0
 
     /**
      * Editor state that [onStartInputView] could not hand to [InputView.startInput]
@@ -105,6 +109,8 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         }
     }
     private val rimeIntentReceiver = RimeIntentReceiver()
+
+    private val pkgNameCache = PackageNameCache(this)
 
     private var lastCommittedText: String = ""
 
@@ -186,6 +192,33 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
      */
     fun postRimeJob(block: suspend RimeApi.() -> Unit) = postJob(rime.lifecycleScope) { rime.runOnReady(block) }
 
+    /**
+     * Client app of an editor, or null while the state is shared: no session
+     * then belongs to an app, so nothing about the editor is inspected.
+     */
+    private fun resolvePackageName(info: EditorInfo): String? {
+        if (!prefs.general.sharedInputState.getValue().isPerApp()) return null
+        val uid = currentInputBinding?.uid ?: 0
+        val pkgName = info.packageName?.takeIf { it.isNotEmpty() }
+            ?: pkgNameCache.forUid(uid)?.takeIf { it.isNotEmpty() }
+            ?: "uid:$uid"
+        return pkgName
+    }
+
+    private fun startInputView(
+        info: EditorInfo,
+        restarting: Boolean,
+    ) {
+        val view = inputView
+        if (view != null) {
+            view.startInput(info, restarting)
+        } else {
+            // The deferred view is still missing; keep the state so the editor
+            // layout can be replayed once it exists.
+            pendingEditorInfo = info
+        }
+    }
+
     private suspend fun updateRimeOption(api: RimeApi) {
         try {
             api.setRuntimeOption("soft_cursor", prefs.keyboard.useSoftCursor.getValue()) // 軟光標
@@ -209,7 +242,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     }
 
     override fun onCreate() {
-        rime = RimeDaemon.createSession(javaClass.name)
+        rime = RimeDaemon.connect(javaClass.name)
         lifecycleScope.launch {
             jobs.consumeEach { it.join() }
         }
@@ -407,7 +440,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         ColorManager.removeOnChangedListener(onColorChangeListener)
         super.onDestroy()
         unregisterReceiver(rimeIntentReceiver)
-        RimeDaemon.destroySession(javaClass.name)
+        RimeDaemon.disconnect(javaClass.name)
     }
 
     private fun handleReturnKey() {
@@ -638,8 +671,11 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
     ) {
         composingText = ""
         Timber.d("onStartInput: restarting=$restarting")
+        editorGeneration++
         val isNullType = attribute.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_NULL
+        val pkgName = resolvePackageName(attribute)
         postRimeJob {
+            activateSession(pkgName)
             if (restarting) {
                 // when input restarts in the same editor, clear previous composition
                 clearComposition()
@@ -679,13 +715,23 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
         val (useVirtualKeyboard, useCandidatesView) =
             inputDeviceManager.evaluateOnStartInputView(attribute, this)
         if (useVirtualKeyboard) {
-            val view = inputView
-            if (view != null) {
-                view.startInput(attribute, restarting)
+            val pkgName = resolvePackageName(attribute)
+            if (rime.run { isSessionPending(pkgName) && isReady }) {
+                // [InputView.startInput] reads the active session (it picks the
+                // keyboard by schema), so it must not run before the switch. The
+                // switch is repeated here because [attribute] need not name the
+                // same app as the one [onStartInput] saw, especially in browsers.
+                // While rime is not ready the queue is parked, so start now
+                // instead of leaving the window empty.
+                val generation = editorGeneration
+                postRimeJob {
+                    activateSession(pkgName)
+                    withContext(Dispatchers.Main) {
+                        if (generation == editorGeneration) startInputView(attribute, restarting)
+                    }
+                }
             } else {
-                // The deferred view is still missing; keep the state so it can be
-                // replayed (including the layout the editor asks for) once it exists.
-                pendingEditorInfo = attribute
+                startInputView(attribute, restarting)
             }
         }
         if (useCandidatesView) {
@@ -702,6 +748,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
+        editorGeneration++
         decorLocationUpdated = false
         inputView?.onInputViewHidden()
         inputView?.dismissCandidateActionMenu()
