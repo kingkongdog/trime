@@ -6,7 +6,7 @@
 package com.osfans.trime.ime.dependency
 
 import android.content.Context
-import com.osfans.trime.daemon.RimeSession
+import com.osfans.trime.daemon.RimeConnection
 import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.ime.bar.InputBarDelegate
 import com.osfans.trime.ime.broadcast.EnterKeyDisplayDelegate
@@ -29,7 +29,7 @@ class InputDependencyManager(
     context: Context,
     theme: Theme,
     service: TrimeInputMethodService,
-    rime: RimeSession,
+    rime: RimeConnection,
 ) {
     val inputModule = DI.Module("input") {
         bindSingleton { context }
@@ -70,7 +70,7 @@ class InputDependencyManager(
             context: Context,
             theme: Theme,
             service: TrimeInputMethodService,
-            rime: RimeSession,
+            rime: RimeConnection,
         ): InputDependencyManager = InputDependencyManager(context, theme, service, rime).also {
             instance = it
         }
