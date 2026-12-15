@@ -21,9 +21,10 @@ import com.osfans.trime.data.clip.markSensitive
 import com.osfans.trime.data.theme.Theme
 import com.osfans.trime.data.theme.ThemeScope
 import com.osfans.trime.ime.core.TrimeInputMethodService
-import com.osfans.trime.ime.keyboard.KeyboardWindow
-import com.osfans.trime.ime.window.BoardWindow
-import com.osfans.trime.ime.window.BoardWindowManager
+import com.osfans.trime.ime.page.InputBarSpec
+import com.osfans.trime.ime.page.InputNavigator
+import com.osfans.trime.ime.page.InputPage
+import com.osfans.trime.ime.page.InputRoute
 import com.osfans.trime.util.NativeTokenizer
 import com.osfans.trime.util.toast
 import kotlinx.coroutines.Dispatchers
@@ -37,19 +38,18 @@ import splitties.dimensions.dp
 import splitties.systemservices.clipboardManager
 import timber.log.Timber
 
-class SegmentsWindow(
+class SegmentsPage(
     di: DI,
     private val source: String,
     private val sensitive: Boolean = false,
-) : BoardWindow.BarBoardWindow(di) {
+) : InputPage(di) {
     private val service: TrimeInputMethodService by instance()
     private val scope: ThemeScope by instance()
     private val theme: Theme get() = scope.theme
-    private val windowManager: BoardWindowManager by instance()
+    private val navigator: InputNavigator by instance()
 
-    override val title: String by lazy {
-        context.getString(R.string.word_segment)
-    }
+    override val route: InputRoute
+        get() = InputRoute.Segments(source, sensitive)
 
     private val adapter by lazy {
         SegmentsAdapter(scope, { onSelectionChanged() }, source)
@@ -69,7 +69,7 @@ class SegmentsWindow(
                     flexWrap = FlexWrap.WRAP
                     alignItems = AlignItems.FLEX_START
                 }
-                adapter = this@SegmentsWindow.adapter
+                adapter = this@SegmentsPage.adapter
             }
             selectButton.setOnClickListener {
                 if (adapter.isAllSelected) {
@@ -124,7 +124,7 @@ class SegmentsWindow(
                     // Keep the flag, or the copy would be recorded as a new plaintext row.
                     if (sensitive) clip.markSensitive()
                     clipboardManager.setPrimaryClip(clip)
-                    windowManager.attachWindow(KeyboardWindow)
+                    navigator.resetTo(InputRoute.Keyboard)
                 }
             }
         }
@@ -154,7 +154,10 @@ class SegmentsWindow(
         }
     }
 
-    override fun onCreateBarView(): View = toolbarButtons
+    override fun barSpec(): InputBarSpec = InputBarSpec(
+        title = context.getString(R.string.word_segment),
+        external = toolbarButtons,
+    )
 
     private fun onSelectionChanged() {
         if (adapter.isAllSelected) {
@@ -192,7 +195,7 @@ class SegmentsWindow(
     /** Last text written into the editor, to skip no-op updates. */
     private var previewedText = ""
 
-    override fun onCreateView(): View {
+    override fun contentView(): View {
         viewCreated = true
         return ui.root
     }
@@ -203,16 +206,16 @@ class SegmentsWindow(
         (ui.recyclerView.adapter as? SegmentsAdapter)?.notifyDataSetChanged()
     }
 
-    override fun onAttached() {
+    override fun onShown() {
         ui.recyclerView.addOnItemTouchListener(touchListener)
         service.lifecycleScope.launch {
             val segments = withContext(Dispatchers.Default) { NativeTokenizer.tokenize(source) }
-            if (!windowManager.isAttached(this@SegmentsWindow)) return@launch
+            if (!navigator.isCurrent(route)) return@launch
             adapter.submitList(segments)
         }
     }
 
-    override fun onDetached() {
+    override fun onHidden() {
         previewJob?.cancel()
         previewJob = null
         ui.recyclerView.removeOnItemTouchListener(touchListener)
